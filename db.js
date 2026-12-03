@@ -1,15 +1,32 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
-const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
+const { DatabaseSync } = require('node:sqlite');
 
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'data.sqlite');
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 
-const db = new Database(DB_FILE);
+const db = new DatabaseSync(DB_FILE);
+
+/* ---------- better-sqlite3 compatibility shims ---------- */
+
+db.pragma = sql => db.exec(`PRAGMA ${sql}`);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
+
+db.transaction = fn => (...args) => {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const out = fn(...args);
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
+  }
+};
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
