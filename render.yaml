@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: pro-reseller-dashboard
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    autoDeploy: false
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_USER
+        value: admin
+      - key: ADMIN_PASS
+        sync: false
+      - key: DB_FILE
+        value: /opt/render/project/src/data/data.sqlite
