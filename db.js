@@ -1,8 +1,13 @@
+require('dotenv').config();
+const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 
-const db = new Database(process.env.DB_FILE || path.join(__dirname, 'data.sqlite'));
+const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'data.sqlite');
+fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+
+const db = new Database(DB_FILE);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -58,10 +63,25 @@ CREATE TABLE IF NOT EXISTS credit_log (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_plans_panel ON plans(panel_id);
 CREATE INDEX IF NOT EXISTS idx_stock_plan  ON stock(plan_id, status);
 CREATE INDEX IF NOT EXISTS idx_stock_user  ON stock(user_id);
 `);
+
+db.getSetting = (key, fallback = null) => {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : fallback;
+};
+
+db.setSetting = (key, value) => {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, String(value));
+};
 
 /* ---------- seed admin ---------- */
 
@@ -71,10 +91,10 @@ const adminPass = process.env.ADMIN_PASS || 'Mukesh7584843525';
 if (!db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get()) {
   db.prepare('INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)')
     .run(adminUser, `${adminUser}@local`, bcrypt.hashSync(adminPass, 10), 'admin');
-  console.log(`[seed] admin -> ${adminUser} / ${adminPass}`);
+  console.log(`[seed] admin -> ${adminUser}`);
 }
 
-/* ---------- seed starter catalog (no keys, admin loads those) ---------- */
+/* ---------- seed starter catalog ---------- */
 
 if (!db.prepare('SELECT id FROM panels LIMIT 1').get()) {
   const addPanel = db.prepare('INSERT INTO panels (name, tagline, sort_order) VALUES (?, ?, ?)');
@@ -103,7 +123,7 @@ if (!db.prepare('SELECT id FROM panels LIMIT 1').get()) {
     plans.forEach(([label, hours, price], j) => addPlan.run(id, label, hours, price, j));
   });
 
-  console.log('[seed] starter panels created — add key stock from /within');
+  console.log('[seed] starter panels created');
 }
 
 module.exports = db;
