@@ -11,6 +11,7 @@
   <div class="wrap bar">
     <a href="/" class="brand"><span class="mark">PR</span><span>Pro Reseller<small>Admin console</small></span></a>
     <div class="spacer"></div>
+    <span class="pill mut" id="syncPill" hidden>sync off</span>
     <a class="btn btn-ghost btn-sm" href="/" target="_blank">View store</a>
     <button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button>
   </div>
@@ -43,6 +44,7 @@
     <div class="tabs">
       <button class="tab on" data-tab="panels">Panels &amp; stock</button>
       <button class="tab" data-tab="users">Users</button>
+      <button class="tab" data-tab="backup">Backup</button>
     </div>
 
     <!-- panels -->
@@ -79,6 +81,49 @@
           <thead><tr><th>ID</th><th>User</th><th>Credits</th><th>Keys</th><th>Spent ₹</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead>
           <tbody id="userRows"></tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- backup -->
+    <section id="tab-backup" hidden>
+      <div class="panel-block">
+        <div class="panel-head">
+          <b style="font-size:14px">GitHub backup</b>
+          <div class="spacer"></div>
+          <span class="pill mut" id="syncState">off</span>
+        </div>
+        <div class="panel-body">
+          <p class="hint" style="margin-top:0">
+            Every change is committed to the branch below, and restored on boot. Use a fine-grained token
+            limited to this repo with <b>Contents: Read and write</b>. The token is stored in the database,
+            so it will appear inside the committed file.
+          </p>
+
+          <form id="ghForm" style="display:grid;gap:10px;max-width:560px">
+            <label class="field"><span>Token</span>
+              <input id="ghToken" type="password" autocomplete="off" placeholder="github_pat_…">
+            </label>
+            <label class="field"><span>Owner</span><input id="ghOwner" required></label>
+            <label class="field"><span>Repository</span><input id="ghRepo" required></label>
+            <div style="display:grid;gap:10px;grid-template-columns:1fr 1fr">
+              <label class="field"><span>Branch</span><input id="ghBranch" required></label>
+              <label class="field"><span>File path</span><input id="ghPath" required></label>
+            </div>
+            <label class="field" style="display:flex;gap:9px;align-items:center">
+              <input id="ghEnabled" type="checkbox" style="width:auto">
+              <span style="margin:0">Enable automatic backup</span>
+            </label>
+            <div class="err" id="ghErr"></div>
+            <div class="row">
+              <button class="btn btn-gold" type="submit">Save settings</button>
+              <button class="btn btn-ghost" type="button" id="ghTest">Test access</button>
+              <button class="btn btn-ghost" type="button" id="ghPush">Push now</button>
+              <button class="btn btn-ghost" type="button" id="ghPull">Pull &amp; restart</button>
+            </div>
+          </form>
+
+          <div class="hint" id="ghStatus" style="margin-top:14px"></div>
+        </div>
       </div>
     </section>
   </section>
@@ -158,11 +203,15 @@ async function boot() {
     $('loginBox').hidden = true;
     $('app').hidden = false;
     $('logout').hidden = false;
+    $('syncPill').hidden = false;
     refreshAll();
+    loadSettings();
+    setInterval(pollSync, 10000);
   } catch {
     $('loginBox').hidden = false;
     $('app').hidden = true;
     $('logout').hidden = true;
+    $('syncPill').hidden = true;
   }
 }
 
@@ -184,7 +233,108 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
   $('tab-panels').hidden = t.dataset.tab !== 'panels';
   $('tab-users').hidden = t.dataset.tab !== 'users';
+  $('tab-backup').hidden = t.dataset.tab !== 'backup';
+  if (t.dataset.tab === 'backup') loadSettings();
 });
+
+/* ---------- backup ---------- */
+
+function paintSync(s) {
+  const pill = $('syncPill');
+  const state = $('syncState');
+
+  if (!s.enabled) {
+    pill.textContent = 'sync off';
+    pill.className = 'pill mut';
+    state.textContent = 'off';
+    state.className = 'pill mut';
+  } else if (s.lastError) {
+    pill.textContent = 'sync error';
+    pill.className = 'pill bad';
+    state.textContent = 'error';
+    state.className = 'pill bad';
+  } else if (s.pushing || s.pending) {
+    pill.textContent = 'saving…';
+    pill.className = 'pill';
+    state.textContent = 'pending';
+    state.className = 'pill';
+  } else {
+    pill.textContent = 'synced';
+    pill.className = 'pill ok';
+    state.textContent = 'synced';
+    state.className = 'pill ok';
+  }
+
+  const bits = [];
+  if (s.lastPushAt) bits.push(`last push ${new Date(s.lastPushAt).toLocaleTimeString()}`);
+  if (s.lastCommit) bits.push(`commit ${s.lastCommit.slice(0, 7)}`);
+  if (s.lastError) bits.push(`error: ${s.lastError}`);
+  $('ghStatus').textContent = bits.join(' · ') || 'no pushes yet';
+}
+
+async function loadSettings() {
+  try {
+    const { config, status } = await api('/api/admin/settings');
+    $('ghOwner').value = config.owner;
+    $('ghRepo').value = config.repo;
+    $('ghBranch').value = config.branch;
+    $('ghPath').value = config.path;
+    $('ghEnabled').checked = config.enabled;
+    $('ghToken').value = '';
+    $('ghToken').placeholder = config.tokenFromEnv
+      ? 'set via GH_TOKEN env var'
+      : config.hasToken ? `saved (…${config.tokenTail}) — leave blank to keep` : 'github_pat_…';
+    $('ghToken').disabled = config.tokenFromEnv;
+    paintSync(status);
+  } catch (err) { $('ghErr').textContent = err.message; }
+}
+
+async function pollSync() {
+  if ($('app').hidden) return;
+  try { paintSync(await api('/api/admin/sync/status')); } catch { /* ignore */ }
+}
+
+$('ghForm').onsubmit = async e => {
+  e.preventDefault();
+  $('ghErr').textContent = '';
+  try {
+    const body = {
+      owner: $('ghOwner').value,
+      repo: $('ghRepo').value,
+      branch: $('ghBranch').value,
+      path: $('ghPath').value,
+      enabled: $('ghEnabled').checked
+    };
+    if ($('ghToken').value) body.token = $('ghToken').value;
+    const { status } = await api('/api/admin/settings', { method: 'POST', body: JSON.stringify(body) });
+    toast('Settings saved');
+    paintSync(status);
+    loadSettings();
+  } catch (err) { $('ghErr').textContent = err.message; }
+};
+
+$('ghTest').onclick = async () => {
+  $('ghErr').textContent = '';
+  const out = await api('/api/admin/sync/test', { method: 'POST' });
+  if (out.ok) toast(`Access OK${out.private ? ' (private repo)' : ''}`);
+  else $('ghErr').textContent = out.error;
+};
+
+$('ghPush').onclick = async () => {
+  $('ghErr').textContent = '';
+  try {
+    const out = await api('/api/admin/sync/push', { method: 'POST' });
+    toast(`Pushed ${out.commit.slice(0, 7)}`);
+    pollSync();
+  } catch (err) { $('ghErr').textContent = err.message; }
+};
+
+$('ghPull').onclick = async () => {
+  if (!confirm('Replace the live database with the copy on GitHub? The app will restart.')) return;
+  await api('/api/admin/sync/pull', { method: 'POST' }).catch(() => {});
+  toast('Restarting…');
+  setTimeout(() => location.reload(), 5000);
+};
 
 /* ---------- stats ---------- */
 
