@@ -1,0 +1,8 @@
+node_modules/
+.env
+gh.config.json
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.prev
+data/*.bak
+!data/data.sqlite
